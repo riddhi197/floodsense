@@ -4,3 +4,7 @@ data/raw/
 *.nc
 *.grd
 __pycache__/
+
+data/processed/
+models/*.pt
+models/*.npy
