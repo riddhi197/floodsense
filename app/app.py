@@ -117,8 +117,7 @@ st.caption("Research prototype: flood-onset risk per 200 km block of India, from
 st.info("This is not an official warning system. Flood labels come from IMD's India Flood Inventory (district-level reports), "
         "so small or unreported floods are missing. Live rain comes from the Open-Meteo weather service, "
         "which differs from the IMD grid the model learned from, so live scores are rougher than Replay scores.")
-tab1, tab2, tab3 = st.tabs(["Live forecast", "Replay a past date", "Mumbai / Konkan case study"])
-
+tab1, tab2, tab3, tab4 = st.tabs(["Live forecast", "Replay a past date", "Mumbai / Konkan case study", "Satellite flood map"])
 # ---------------- TAB 1: live ----------------
 with tab1:
     st.write("Pulls the last 60 days of rain for all of India and scores the chance that a flood starts in each block within the next 1-3 days.")
@@ -206,3 +205,90 @@ with tab3:
             show["date"] = show["date"].dt.date
             st.dataframe(show.rename(columns={"p": "model score", "level": "model rated it"}).reset_index(drop=True))
         st.caption(f"The model scored {int((ts['level'] >= 3).sum())} of {len(ts)} days in this period High or Very high.")
+
+        # ---------------- TAB 4: satellite flood map ----------------
+SAT = ART / "app_sat"
+
+
+@st.cache_resource
+def load_unet():
+    import torch, torch.nn as nn
+
+    class Block(nn.Module):
+        def __init__(s, i, o):
+            super().__init__()
+            s.f = nn.Sequential(nn.Conv2d(i, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(True),
+                                nn.Conv2d(o, o, 3, padding=1), nn.BatchNorm2d(o), nn.ReLU(True))
+        def forward(s, x):
+            return s.f(x)
+
+    class UNet(nn.Module):
+        def __init__(s, cin, base=32):
+            super().__init__()
+            c = [base, base * 2, base * 4, base * 8]
+            s.e1, s.e2, s.e3, s.b = Block(cin, c[0]), Block(c[0], c[1]), Block(c[1], c[2]), Block(c[2], c[3])
+            s.pool = nn.MaxPool2d(2)
+            s.u3, s.d3 = nn.ConvTranspose2d(c[3], c[2], 2, 2), Block(c[3], c[2])
+            s.u2, s.d2 = nn.ConvTranspose2d(c[2], c[1], 2, 2), Block(c[2], c[1])
+            s.u1, s.d1 = nn.ConvTranspose2d(c[1], c[0], 2, 2), Block(c[1], c[0])
+            s.out = nn.Conv2d(c[0], 1, 1)
+        def forward(s, x):
+            e1 = s.e1(x); e2 = s.e2(s.pool(e1)); e3 = s.e3(s.pool(e2)); b = s.b(s.pool(e3))
+            d3 = s.d3(torch.cat([s.u3(b), e3], 1))
+            d2 = s.d2(torch.cat([s.u2(d3), e2], 1))
+            d1 = s.d1(torch.cat([s.u1(d2), e1], 1))
+            return s.out(d1).squeeze(1)
+
+    model = UNet(2)
+    model.load_state_dict(torch.load(SAT / "unet_best.pt", map_location="cpu"))
+    model.eval()
+    return model, torch
+
+
+@st.cache_data
+def load_samples():
+    z = np.load(SAT / "samples.npz")
+    return z["X"].astype("float32"), z["Y"], [str(n) for n in z["names"]]
+
+
+def gray_img(v):
+    lo, hi = np.percentile(v, [2, 98])
+    g = np.clip((v - lo) / (hi - lo + 1e-6), 0, 1)
+    return (np.stack([g, g, g], -1) * 255).astype("uint8")
+
+
+def paint(water, nolabel=None):
+    img = np.full(water.shape + (3,), 255, "uint8")
+    img[water] = [8, 48, 107]
+    if nolabel is not None:
+        img[nolabel] = [107, 174, 214]
+    return img
+
+
+with tab4:
+    st.write("A second module: a U-Net neural network that reads a **Sentinel-1 radar image** and draws the water on it pixel by pixel. "
+             "It is separate from the flood-onset forecaster: the forecaster says where a flood may start, this one maps where water is.")
+    try:
+        unet, torch = load_unet()
+        SX, SY, snames = load_samples()
+    except Exception as e:
+        st.error(f"Could not load the satellite model ({e}). Check that app/artifacts/app_sat has unet_best.pt and samples.npz, and that PyTorch is installed.")
+    else:
+        pick = st.selectbox("Choose a radar image (all are test images the model never trained on)", snames)
+        i = snames.index(pick)
+        with torch.no_grad():
+            pred = (torch.sigmoid(unet(torch.from_numpy(SX[i:i + 1]))) > 0.5).numpy()[0]
+        y = SY[i]
+        v = y >= 0
+        tp = int((pred & (y == 1) & v).sum()); fp = int((pred & (y == 0) & v).sum()); fn = int((~pred & (y == 1) & v).sum())
+        c1, c2, c3 = st.columns(3)
+        c1.image(gray_img(SX[i, 0]), caption="Radar image (VV band). Water looks dark.")
+        c2.image(paint(y == 1, y < 0), caption="Human labels: dark blue = water, light blue = not labelled")
+        c3.image(paint(pred), caption="Model prediction: dark blue = water")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Overlap with human labels (IoU)", f"{tp / max(tp + fp + fn, 1):.2f}")
+        m2.metric("Water in human labels", f"{100 * (y[v] == 1).mean():.0f}% of labelled pixels")
+        m3.metric("Water in prediction", f"{100 * pred[v].mean():.0f}% of labelled pixels")
+        st.caption("Trained on Sen1Floods11 (446 hand-labelled radar images from 11 flood events). On 90 unseen test images: IoU 0.66, F1 0.79; "
+                   "on the 14 India images: IoU 0.72. The labels cover all water (floods plus permanent rivers and lakes). "
+                   "Black areas in a radar image mean the satellite had no data there; the model can mistake them for water.")
