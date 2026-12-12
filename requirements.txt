@@ -1,0 +1,15 @@
+pandas
+numpy
+xarray
+scikit-learn
+xgboost
+shap
+torch
+streamlit
+pydeck
+geopandas
+imdlib
+requests
+pyarrow
+matplotlib
+joblib
