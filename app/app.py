@@ -117,8 +117,7 @@ st.caption("Research prototype: flood-onset risk per 200 km block of India, from
 st.info("This is not an official warning system. Flood labels come from IMD's India Flood Inventory (district-level reports), "
         "so small or unreported floods are missing. Live rain comes from the Open-Meteo weather service, "
         "which differs from the IMD grid the model learned from, so live scores are rougher than Replay scores.")
-tab1, tab2, tab3, tab4 = st.tabs(["Live forecast", "Replay a past date", "Mumbai / Konkan case study", "Satellite flood map"])
-# ---------------- TAB 1: live ----------------
+tab1, tab2, tab3, tab4, tab5 = st.tabs(["Live forecast", "Replay a past date", "Mumbai / Konkan case study", "Satellite flood map", "Damage report severity (NLP)"])# ---------------- TAB 1: live ----------------
 with tab1:
     st.write("Pulls the last 60 days of rain for all of India and scores the chance that a flood starts in each block within the next 1-3 days.")
     if st.button("Fetch live rainfall and score India"):
@@ -292,3 +291,66 @@ with tab4:
         st.caption("Trained on Sen1Floods11 (446 hand-labelled radar images from 11 flood events). On 90 unseen test images: IoU 0.66, F1 0.79; "
                    "on the 14 India images: IoU 0.72. The labels cover all water (floods plus permanent rivers and lakes). "
                    "Black areas in a radar image mean the satellite had no data there; the model can mistake them for water.")
+
+        # ---------------- TAB 5: NLP severity ----------------
+import re as _re, joblib
+
+LEAK = _re.compile(r"\b(died|dead|death|deaths|killed|kill|drown\w*|fatalit\w*|perish\w*|lives|life lost|"
+                   r"loss of life|bodies|body|missing|washed away|swept away|persons?|people)\b")
+
+
+def clean_report(t):
+    t = str(t).lower()
+    parts = _re.split(r"[.;,\n]|\(?\b[ivx]+\)", t)
+    parts = [p for p in parts if not LEAK.search(p)]
+    t = " ".join(parts)
+    t = _re.sub(r"\d+", lambda m: f" num{len(m.group())}d ", t)
+    return _re.sub(r"\s+", " ", t).strip()
+
+
+@st.cache_resource
+def load_nlp():
+    return joblib.load(ART / "nlp_severity.joblib"), json.load(open(ART / "nlp_meta.json"))
+
+
+with tab5:
+    st.write("A third module: a text model (TF-IDF + Logistic Regression) that reads a flood **damage report** "
+             "and predicts how severe the flood was, measured by deaths. Trained on IMD damage reports from the India Flood Inventory (1985-2007).")
+    try:
+        nlp, nmeta = load_nlp()
+    except Exception as e:
+        st.error(f"Could not load the NLP model ({e}). Run python src\\train_nlp.py first.")
+    else:
+        examples = {
+            "Example: small local damage": "Damage to crops reported. A few houses damaged. Several trees uprooted.",
+            "Example: large-scale damage": "(i) 4500 houses damaged. (ii) Rail and road traffic disrupted. (iii) Worst affected districts, loss estimated at 200 crores.",
+            "Write my own": "",
+        }
+        choice = st.selectbox("Pick an example or write your own", list(examples))
+        txt = st.text_area("Damage report text", value=examples[choice], height=120)
+        if txt.strip():
+            ct = clean_report(txt)
+            if not ct:
+                st.warning("Nothing was left after removing death-related phrases. Describe the damage (houses, crops, roads) instead.")
+            else:
+                pr = nlp.predict_proba([ct])[0]
+                k = int(pr.argmax())
+                st.subheader(f"Predicted severity: {nmeta['names'][k]}")
+                c1, c2 = st.columns(2)
+                with c1:
+                    st.write("Probability of each class")
+                    st.bar_chart(pd.Series(pr, index=nmeta["names"]))
+                with c2:
+                    st.write("Words in your text that pushed towards this class")
+                    vec, clf = nlp.named_steps["tfidfvectorizer"], nlp.named_steps["logisticregression"]
+                    x = vec.transform([ct])
+                    idx = x.nonzero()[1]
+                    if len(idx):
+                        contrib = pd.Series(x[0, idx].toarray()[0] * clf.coef_[k, idx],
+                                            index=vec.get_feature_names_out()[idx]).sort_values(ascending=False).head(8)
+                        st.bar_chart(contrib)
+                    else:
+                        st.write("None of these words were in the training vocabulary.")
+                st.caption("Text the model actually read (death-related phrases removed, numbers replaced by their size): " + ct)
+        st.caption("On unseen test years 2015-2021: macro-F1 0.37 (baseline 0.14). Good at separating low from high severity, "
+                   "weak at the middle class. The example texts above are made up for the demo.")

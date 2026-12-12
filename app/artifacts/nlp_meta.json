@@ -1,0 +1,51 @@
+{
+ "names": [
+  "Low (1-3 deaths)",
+  "Moderate (4-11 deaths)",
+  "High (12+ deaths)"
+ ],
+ "top_words": {
+  "Low (1-3 deaths)": [
+   "to crop",
+   "city",
+   "uprooted",
+   "num2d huts",
+   "reported from",
+   "few",
+   "inundated standing",
+   "three",
+   "many areas",
+   "link cut",
+   "few houses",
+   "crops reported"
+  ],
+  "Moderate (4-11 deaths)": [
+   "villages affected",
+   "collapsed in",
+   "landslides reported",
+   "thousand",
+   "damaged collapsed",
+   "property crop",
+   "ghatal",
+   "kachchha houses",
+   "collapsed damaged",
+   "kachchha",
+   "dams breached",
+   "wall"
+  ],
+  "High (12+ deaths)": [
+   "num4d",
+   "worst",
+   "num4d houses",
+   "num2d num3d",
+   "num3d",
+   "crores",
+   "lakh",
+   "worst affected",
+   "affected",
+   "num2d",
+   "num2d lakh",
+   "rail"
+  ]
+ }
+}
